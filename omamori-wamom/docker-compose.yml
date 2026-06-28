@@ -1,0 +1,41 @@
+services:
+  # ① 郵便番号データ生成コンテナ (Python)
+  zip-jma-generator:
+    build:
+      context: ./generate-zip-jma
+      dockerfile: Dockerfile
+    container_name: generate-zip-jma
+    volumes:
+      - ./dist:/app/dist
+    init: true
+    restart: unless-stopped
+
+  # ② 気象庁XML監視コンテナ (Node.js)
+  jma-monitor:
+    build:
+      context: ./jma-xml-monitor
+      dockerfile: Dockerfile
+    container_name: jma-xml-monitor
+    volumes:
+      - ./dist:/app/dist
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      - zip-jma-generator
+    init: true
+
+  discord-bot:
+    build: ./discord-bot
+    container_name: discord-bot
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - DISCORD_BOT_TOKEN=(TOKEN)
+    volumes:
+      - ./dist:/app/dist
+    depends_on:
+      - zip-jma-generator
+      - jma-monitor
+    init: true

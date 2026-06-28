@@ -1,0 +1,9 @@
+{
+  "name": "jma-earthquake-monitor",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "fast-xml-parser": "^4.4.0"
+  }
+}
