@@ -7,7 +7,6 @@ services:
     container_name: generate-zip-jma
     volumes:
       - ./dist:/app/dist
-      - ./config.json:/app/config.json
     init: true
     restart: unless-stopped
 
@@ -19,6 +18,7 @@ services:
     container_name: jma-xml-monitor
     volumes:
       - ./dist:/app/dist
+      - ./config.json:/app/config.json
     restart: unless-stopped
     environment:
       - NODE_ENV=production
