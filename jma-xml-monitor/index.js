@@ -1,4 +1,18 @@
 import { XMLParser } from "fast-xml-parser";
+import fs from "fs";
+
+function loadConfig() {
+  try {
+    const configData = fs.readFileSync("/app/config.json", "utf8");
+    return JSON.parse(configData);
+  } catch (error) {
+    console.error("[設定エラー] config.json の読み込みに失敗したため、デフォルト値を使用します:", error.message);
+    return {
+      ignoreKeywords: ["定時", "定常", "解説情報", "長周期地震動", "気象情報", "熱中症警戒アラート", "津波"],
+      targetTitles: ["特別警報", "警報", "注意報", "竜巻注意情報"]
+    };
+  }
+}
 
 // 監視する気象庁フィードのリスト
 const FEED_URLS = [
@@ -40,17 +54,12 @@ async function monitorJMA() {
 }
 
 async function parseAndSendDetail(detailUrl, title) {
-  const ignoreKeywords = [
-    "定時",
-    "定常",
-    "解説情報",
-    "長周期地震動",
-    "気象情報",
-    "熱中症警戒アラート",
-  ];
-  if (ignoreKeywords.some((keyword) => title.includes(keyword))) {
-    return;
-  }
+  const config = loadConfig();
+  
+    // 1. 無視キーワードのチェック
+    if (config.ignoreKeywords.some((keyword) => title.includes(keyword))) {
+      return;
+    }
   try {
     const response = await fetch(detailUrl);
     const xmlText = await response.text();
@@ -64,23 +73,8 @@ async function parseAndSendDetail(detailUrl, title) {
       const result = extractEarthquakeRegions(detailObj);
       rawRegions = result.regions;
       overallMaxInt = result.maxInt;
-    } else if (
-      title.includes("特別警報") ||
-      title.includes("警報") ||
-      title.includes("注意報") ||
-      title.includes("竜巻注意情報")
-    ) {
+    } else if (config.targetTitles.some((target) => title.includes(target))) {
       rawRegions = extractWeatherWarningRegions(detailObj);
-    } else if (title.includes("アラート")) {
-      // ★ 熱中症警戒アラートの構造を丸裸にするためのデバッグログだよ
-      console.log(`========================================`);
-      console.log(`[アラート検知]: ${title}`);
-      console.log(
-        `オブジェクト構造:`,
-        JSON.stringify(detailObj.Report?.Body || detailObj, null, 2),
-      );
-      console.log(`========================================`);
-      return; // 構造がわかるまでは一旦ここで安全に止める
     } else {
       console.log(`========================================`);
       console.log(`[★ 未知のタイトルを検知しました！]`);
