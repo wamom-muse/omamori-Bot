@@ -152,12 +152,11 @@ app.post("/api/jma-trigger", async (req, res) => {
       const currentMaxInt = intensityValues[data.maxInt] || 0;
 
       if (currentMaxInt >= minIntRequired) {
-        const users = db
-          .prepare("SELECT user_id, location_hash FROM users")
-          .all();
+        const users = db.prepare("SELECT user_id, location_hash FROM users").all();
 
+        // 4固定ではなく、minIntRequiredを使用してフィルタリング
         const activeRegions = data.regions.filter(
-          (r) => (intensityValues[r.maxInt] || 0) >= 4,
+          (r) => (intensityValues[r.maxInt] || 0) >= minIntRequired,
         );
 
         for (const user of users) {
@@ -185,7 +184,11 @@ app.post("/api/jma-trigger", async (req, res) => {
         if (userCondition === "特別警報") {
           return r.status.includes("特別警報");
         }
-        return r.status.includes("警報");
+        if (userCondition === "警報") {
+          return r.status.includes("警報") || r.status.includes("特別警報");
+        }
+        // 注意報設定の場合
+        return r.status.includes("注意報") || r.status.includes("警報") || r.status.includes("特別警報");
       });
 
       if (activeRegions.length > 0) {
@@ -216,7 +219,7 @@ app.post("/api/jma-trigger", async (req, res) => {
         const channel = await client.channels.fetch(setting.channel_id);
         if (channel) {
           const affectedAreaNames = data.regions
-            .filter((r) => (intensityValues[r.maxInt] || 0) >= 4)
+            .filter((r) => !r.maxInt || (intensityValues[r.maxInt] || 0) >= (intensityValues[setting.min_condition] || 1))
             .map((r) => r.name)
             .join("、");
 

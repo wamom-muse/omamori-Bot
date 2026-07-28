@@ -57,10 +57,13 @@ async function parseAndSendDetail(detailUrl, title) {
     const detailObj = parser.parse(xmlText);
 
     let rawRegions = [];
+    let overallMaxInt = undefined;
 
     // タイトルに応じて、どの解析ロジックに投げるかを完全に分類するよ
     if (title.includes("震源") || title.includes("震度")) {
-      rawRegions = extractEarthquakeRegions(detailObj);
+      const result = extractEarthquakeRegions(detailObj);
+      rawRegions = result.regions;
+      overallMaxInt = result.maxInt;
     } else if (
       title.includes("特別警報") ||
       title.includes("警報") ||
@@ -106,6 +109,7 @@ async function parseAndSendDetail(detailUrl, title) {
       title: title,
       regions: filteredRegions,
       status: "発表",
+      maxInt: overallMaxInt
     };
 
     // ★ 初回起動時の巡回データは、Botへ送信せずコンソール出力のみにする
@@ -210,47 +214,38 @@ function extractEarthquakeRegions(detailObj) {
     const maxIntNum = intensityMap[maxIntStr] || 0;
     console.log(`この地震の最大震度: ${maxIntStr} (数値換算: ${maxIntNum})`);
 
-    // 震度4以上の場合のみ処理を実行
-    if (maxIntNum >= 4) {
-      console.log(`🚨 震度4以上を検知！地域情報の抽出を開始します。`);
+    if (maxIntNum >= 1) {
+        const prefs = detailObj.Report?.Body?.Intensity?.Observation?.Pref;
+        if (!prefs) return { maxInt: maxIntStr, regions };
 
-      const prefs = detailObj.Report?.Body?.Intensity?.Observation?.Pref;
-      if (!prefs) return regions;
+        const prefList = Array.isArray(prefs) ? prefs : [prefs];
 
-      const prefList = Array.isArray(prefs) ? prefs : [prefs];
+        for (const pref of prefList) {
+          if (!pref.Area) continue;
+          const areas = Array.isArray(pref.Area) ? pref.Area : [pref.Area];
 
-      for (const pref of prefList) {
-        if (!pref.Area) continue;
-        const areas = Array.isArray(pref.Area) ? pref.Area : [pref.Area];
+          for (const area of areas) {
+            const areaMaxIntStr = area.MaxInt;
+            const areaMaxIntNum = intensityMap[areaMaxIntStr] || 0;
 
-        for (const area of areas) {
-          const areaMaxIntStr = area.MaxInt;
-          const areaMaxIntNum = intensityMap[areaMaxIntStr] || 0;
-
-          // その地域自体が震度4以上の場合、配列に地域オブジェクトを詰め込む
-          if (areaMaxIntNum >= 4) {
-            const areaCode = area.Code;
-            const areaName = area.Name;
-
-            console.log(
-              ` -> 対象地域を発見: ${areaName} (${areaCode}) - 震度: ${areaMaxIntStr}`,
-            );
-
-            // ここで直接 Bot に送るのではなく、配列に追加して呼び出し元に返すんだ
-            regions.push({
-              code: areaCode,
-              name: areaName,
-              status: `震度${areaMaxIntStr}`,
-            });
+            // 対象地域も震度1以上で抽出
+            if (areaMaxIntNum >= 1) {
+              regions.push({
+                code: area.Code,
+                name: area.Name,
+                status: `震度${areaMaxIntStr}`,
+                maxInt: areaMaxIntStr // Bot側の判定用にプロパティを追加
+              });
+            }
           }
         }
       }
+      return { maxInt: maxIntStr, regions };
+    } catch (error) {
+      console.error("詳細XML解析エラー:", error.message);
+      return { maxInt: null, regions: [] };
     }
-  } catch (error) {
-    console.error("詳細XML解析エラー:", error.message);
-  }
 
-  // 2. 溜まった地域データ（または空配列）を安全に呼び出し元へ返す
   return regions;
 }
 // BotへのPOST送信（共通化）
