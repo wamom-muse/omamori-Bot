@@ -4,6 +4,7 @@ import json
 import time
 import urllib.request
 import zipfile
+from urllib.error import HTTPError, URLError
 
 # 日本郵便公式の全国一括UTF-8版ZIPのURL
 ZIP_URL = "https://www.post.japanpost.jp/service/search/zipcode/download/utf/zip/utf_ken_all.zip"
@@ -20,8 +21,14 @@ def fetch_and_generate_mapping():
         )
         with urllib.request.urlopen(req) as response:
             zip_data = response.read()
-    except Exception as e:
-        print(f"ダウンロードに失敗しました: {e}")
+    except HTTPError as e:
+            print(f"HTTPエラーが発生しました (ステータスコード: {e.code}): {e.reason}")
+            return
+    except URLError as e:
+        print(f"ネットワークエラーまたはURLが無効です: {e.reason}")
+        return
+    except TimeoutError:
+        print("ダウンロードがタイムアウトしました。")
         return
 
     print("2. メモリ上でZIPファイルを解凍中...")

@@ -67,7 +67,8 @@ async function parseAndSendDetail(detailUrl, title) {
     } else if (
       title.includes("特別警報") ||
       title.includes("警報") ||
-      title.includes("注意報")
+      title.includes("注意報") ||
+      title.includes("竜巻注意情報")
     ) {
       rawRegions = extractWeatherWarningRegions(detailObj);
     } else if (title.includes("アラート")) {

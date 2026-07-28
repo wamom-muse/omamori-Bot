@@ -25,7 +25,7 @@ services:
       - zip-jma-generator
     init: true
 
-  discord-bot:
+  omamori-bot:
     build: ./discord-bot
     container_name: discord-bot
     restart: unless-stopped

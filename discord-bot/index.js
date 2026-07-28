@@ -1,3 +1,4 @@
+console.log("トークン確認:", process.env.DISCORD_BOT_TOKEN ? "設定されています" : "未設定(undefined)です");
 import { Client, GatewayIntentBits, ChannelType } from "discord.js";
 import express from "express";
 import Database from "better-sqlite3";
@@ -181,12 +182,14 @@ app.post("/api/jma-trigger", async (req, res) => {
       const userCondition = setting.min_condition;
 
       const activeRegions = data.regions.filter((r) => {
+        if (r.status.includes("竜巻注意情報")) return true;
         if (userCondition === "特別警報") {
           return r.status.includes("特別警報");
         }
         if (userCondition === "警報") {
           return r.status.includes("警報") || r.status.includes("特別警報");
         }
+        
         // 注意報設定の場合
         return r.status.includes("注意報") || r.status.includes("警報") || r.status.includes("特別警報");
       });
