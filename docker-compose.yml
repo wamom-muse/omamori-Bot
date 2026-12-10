@@ -30,8 +30,6 @@ services:
     build: ./discord-bot
     container_name: discord-bot
     restart: unless-stopped
-    ports:
-      - "3000:3000"
     environment:
       - DISCORD_BOT_TOKEN=(TOKEN)
     volumes:
