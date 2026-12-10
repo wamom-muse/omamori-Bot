@@ -23,70 +23,129 @@ const FEED_URLS = [
 const BOT_API_URL = "http://discord-bot:3000/api/jma-trigger";
 const parser = new XMLParser({ ignoreAttributes: false });
 const processedIds = new Set();
-let isInitialRotation = true;
+const initialFeeds = new Set(FEED_URLS);
+const attemptCounts = new Map();
+let monitorRunning = false;
+const MAX_ATTEMPTS = 10;
 
 // メイン関数：すべてのフィードを巡回
 async function monitorJMA() {
-  for (const url of FEED_URLS) {
-    try {
-      const response = await fetch(url);
-      const xmlText = await response.text();
-      const jsonObj = parser.parse(xmlText);
+  if (monitorRunning) return;
+  monitorRunning = true;
+  try {
+    for (const url of FEED_URLS) {
+      try {
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const xmlText = await response.text();
+        const jsonObj = parser.parse(xmlText);
 
-      const entries = Array.isArray(jsonObj.feed.entry)
-        ? jsonObj.feed.entry
-        : [jsonObj.feed.entry];
+        const rawEntries = jsonObj.feed?.entry;
+        const entries = (Array.isArray(rawEntries)
+          ? rawEntries
+          : [rawEntries]
+        ).filter(Boolean);
 
-      for (const entry of entries) {
-        if (!entry) continue;
+        const isInitial = initialFeeds.has(url);
+        for (const entry of entries) {
+          if (!entry.id || processedIds.has(entry.id)) continue;
 
-        // 重複処理防止
-        if (processedIds.has(entry.id)) continue;
+          if (isInitial) {
+            // 起動直後の巡回では過去電文をスキップする。
+            // ただし直近10分以内の電文は、再起動中に発生した
+            // 災害の可能性があるため通常どおり処理する。
+            const updated = Date.parse(entry.updated ?? "");
+            const isRecent =
+              Number.isFinite(updated) && updated > Date.now() - 10 * 60 * 1000;
+            if (!isRecent) {
+              processedIds.add(entry.id);
+              continue;
+            }
+          }
 
-        // 関心のある電文タイトルかチェック
-        await parseAndSendDetail(entry.id, entry.title);
-        processedIds.add(entry.id);
+          const done = await parseAndSendDetail(entry.id, entry.title);
+          if (done) {
+            processedIds.add(entry.id);
+            attemptCounts.delete(entry.id);
+          } else {
+            const attempts = (attemptCounts.get(entry.id) ?? 0) + 1;
+            if (attempts >= MAX_ATTEMPTS) {
+              console.error(
+                `[諦め] ${MAX_ATTEMPTS}回失敗したため処理済みにします: ${entry.title} (${entry.id})`,
+              );
+              processedIds.add(entry.id);
+              attemptCounts.delete(entry.id);
+            } else {
+              attemptCounts.set(entry.id, attempts);
+            }
+          }
+        }
+
+        // 取得に成功したフィードだけ初回扱いを終える
+        initialFeeds.delete(url);
+
+        // processedIds の無制限な増加を防ぐ（古いものから破棄）
+        if (processedIds.size > 5000) {
+          for (const id of processedIds) {
+            processedIds.delete(id);
+            if (processedIds.size <= 4000) break;
+          }
+        }
+      } catch (error) {
+        console.error(`フィード巡回エラー (${url}):`, error.message);
       }
-    } catch (error) {
-      console.error(`フィード巡回エラー (${url}):`, error.message);
     }
+  } finally {
+    monitorRunning = false;
   }
 }
 
 async function parseAndSendDetail(detailUrl, title) {
   const config = loadConfig();
-  
-    // 1. 無視キーワードのチェック
-    if (config.ignoreKeywords.some((keyword) => title.includes(keyword))) {
-      return;
-    }
+  const safeTitle = title ?? "";
+
+  // 1. 無視キーワードのチェック（確定スキップなので処理済みでよい）
+  if (config.ignoreKeywords.some((keyword) => safeTitle.includes(keyword))) {
+    return true;
+  }
   try {
-    const response = await fetch(detailUrl);
+    const response = await fetch(detailUrl, {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      console.error(`詳細XML取得失敗: HTTP ${response.status} (${detailUrl})`);
+      return false; // 次周期に再試行
+    }
     const xmlText = await response.text();
     const detailObj = parser.parse(xmlText);
 
     let rawRegions = [];
     let overallMaxInt = undefined;
+    let type;
 
     // タイトルに応じて、どの解析ロジックに投げるかを完全に分類するよ
-    if (title.includes("震源") || title.includes("震度")) {
+    if (safeTitle.includes("震源") || safeTitle.includes("震度")) {
+      type = "earthquake";
       const result = extractEarthquakeRegions(detailObj);
       rawRegions = result.regions;
       overallMaxInt = result.maxInt;
-    } else if (config.targetTitles.some((target) => title.includes(target))) {
+    } else if (config.targetTitles.some((target) => safeTitle.includes(target))) {
+      type = "alert";
       rawRegions = extractWeatherWarningRegions(detailObj);
     } else {
       console.log(`========================================`);
       console.log(`[★ 未知のタイトルを検知しました！]`);
-      console.log(`タイトル: ${title}`);
+      console.log(`タイトル: ${safeTitle}`);
       console.log(`URL: ${detailUrl}`);
       console.log(`========================================`);
-      return;
+      return true;
     }
 
     // 抽出された地域が空なら、注意報のみだったか対象外なのでスルー
     if (rawRegions.length === 0) {
-      return;
+      return true;
     }
 
     // 3桁、4桁、7桁の地域コードのみにフィルター
@@ -96,33 +155,36 @@ async function parseAndSendDetail(detailUrl, title) {
     });
 
     if (filteredRegions.length === 0) {
-      return;
+      return true;
     }
 
+    // 同一地域・同一状態の重複を除く
+    const uniqueRegions = [
+      ...new Map(
+        filteredRegions.map((r) => [
+          `${r.code}:${r.status}:${r.maxInt ?? ""}`,
+          r,
+        ]),
+      ).values(),
+    ];
+
     const payload = {
-      type: title.includes("地震") ? "earthquake" : "alert", // Bot側に合わせて 'alert' に統一
-      title: title,
-      regions: filteredRegions,
+      type: type,
+      title: safeTitle,
+      regions: uniqueRegions,
       status: "発表",
       maxInt: overallMaxInt
     };
 
-    // ★ 初回起動時の巡回データは、Botへ送信せずコンソール出力のみにする
-    if (isInitialRotation) {
-      console.log(
-        `[起動時スキップ] 過去のデータのためBot送信を見送りました: ${title}`,
-      );
-      return;
-    }
-
-    await sendToBot(payload);
+    return await sendToBot(payload);
   } catch (error) {
     // 【未知の構造によるエラー】パースエラーなどはここに落ちるので、オブジェクトをダンプする
     console.error(
-      `[解析エラー] 詳細XMLの解析に失敗しました (${title}):`,
+      `[解析エラー] 詳細XMLの解析に失敗しました (${safeTitle}):`,
       error.message,
     );
     console.error("エラーが発生したXMLURL:", detailUrl);
+    return false; // 次周期に再試行（上限回数で打ち切り）
   }
 }
 
@@ -203,7 +265,7 @@ function extractEarthquakeRegions(detailObj) {
 
     if (!maxIntStr) {
       console.log("震度情報が含まれていないか、解析をスキップしました。");
-      return regions; // 空の配列を返す
+      return { maxInt: undefined, regions: [] };
     }
 
     const maxIntNum = intensityMap[maxIntStr] || 0;
@@ -240,8 +302,6 @@ function extractEarthquakeRegions(detailObj) {
       console.error("詳細XML解析エラー:", error.message);
       return { maxInt: null, regions: [] };
     }
-
-  return regions;
 }
 // BotへのPOST送信（共通化）
 async function sendToBot(payload) {
@@ -250,17 +310,21 @@ async function sendToBot(payload) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (response.ok) {
       console.log(
         ` -> Botへの一括通知完了（対象地域数: ${payload.regions.length}）`,
       );
+      return true;
     } else {
       console.error(` -> Botがエラーを返しました: ${response.status}`);
+      return false;
     }
   } catch (error) {
     console.error(" -> Botコンテナへの送信に失敗しました:", error.message);
+    return false;
   }
 }
 
@@ -269,7 +333,6 @@ console.log("気象庁総合監視モニターが起動しました（60秒周�
 
 // 最初の巡回（過去データのスキャン）を実行
 await monitorJMA();
-isInitialRotation = false; // ★ 初回の巡回が終わったのでフラグをオフにする
 
 // その後は60秒ごとに繰り返し実行する
 setInterval(monitorJMA, 60000);
