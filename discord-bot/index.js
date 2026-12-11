@@ -222,6 +222,7 @@ app.post("/api/jma-trigger", async (req, res) => {
         const channel = await client.channels.fetch(setting.channel_id);
         if (channel) {
           const affectedAreaNames = data.regions
+            .filter((r) => !r.hidden)
             .filter((r) => !r.maxInt || (intensityValues[r.maxInt] || 0) >= (intensityValues[setting.min_condition] || 1))
             .map((r) => r.name)
             .join("、");
