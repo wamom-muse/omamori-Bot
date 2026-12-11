@@ -229,6 +229,16 @@ function extractWeatherWarningRegions(detailObj) {
             name: area.Name,
             status: statusName, // Bot側でそのまま表示に使える
           });
+          // 仙台市東部(0410001)のような分割市町村は、登録側の基本コード(0410000)でも照合できるよう追加
+          const codeStr = String(area.Code || "");
+          if (/^\d{7}$/.test(codeStr) && !codeStr.endsWith("00")) {
+            regions.push({
+              code: codeStr.slice(0, 5) + "00",
+              name: area.Name,
+              status: statusName,
+              hidden: true, // 照合専用。表示には出さない
+            });
+          }
         }
       } else {
         // ★ ここを追加！ 3つ以外のラベルが来たらコンソールに表示して身元を暴く
@@ -293,6 +303,25 @@ function extractEarthquakeRegions(detailObj) {
                 status: `震度${areaMaxIntStr}`,
                 maxInt: areaMaxIntStr // Bot側の判定用にプロパティを追加
               });
+              // 細分区域コード(例:743)は郵便番号側で合成できないため、
+              // 登録済みの市町村コード(例:4320500)と一致する City コードも照合用に追加
+              const cities = area.City
+                ? Array.isArray(area.City)
+                  ? area.City
+                  : [area.City]
+                : [];
+              for (const city of cities) {
+                const cityMaxIntStr = city.MaxInt || areaMaxIntStr;
+                if ((intensityMap[cityMaxIntStr] || 0) >= 1) {
+                  regions.push({
+                    code: city.Code,
+                    name: city.Name,
+                    status: `震度${cityMaxIntStr}`,
+                    maxInt: cityMaxIntStr,
+                    hidden: true, // 照合専用。表示には出さない
+                  });
+                }
+              }
             }
           }
         }
