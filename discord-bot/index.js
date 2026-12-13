@@ -167,7 +167,63 @@ const intensityValues = {
   7: 7,
 };
 
-app.post("/api/jma-trigger", async (req, res) => {
+// 同一イベントの続報抑制・取消通知で使うキー。EventIDが無い電文は対象外。
+function eventKeyOf(data) {
+  return data.eventId ? `${data.type}:${data.eventId}` : null;
+}
+
+// 地域ごとの深刻度。続報で対象地域が増えた・深刻度が上がった場合だけ再通知する判定に使う。
+function regionSeverity(data, region) {
+  if (region.kindStatus === "解除") return 0;
+  if (data.type === "earthquake") {
+    return intensityValues[region.maxInt] ?? intensityValues[data.maxInt] ?? 0;
+  }
+  const status = region.status || "";
+  if (status.includes("特別警報")) return 3;
+  if (status.includes("警報") || status.includes("竜巻注意情報")) return 2;
+  if (status.includes("注意報")) return 1;
+  return 0;
+}
+
+function isCancellation(data) {
+  return (data.infoType || data.status || "").includes("取消");
+}
+
+// 取消電文では、通知済みのチャンネルにだけ解除通知を1回送り、記録を cancelled にする。
+// 通知していないイベントの取消では何も送らない。
+async function handleCancellation(data) {
+  const eventKey = eventKeyOf(data);
+  if (!eventKey) return;
+  const notified = db
+    .prepare(
+      "SELECT channel_id FROM event_notifications WHERE event_key = ? AND status = 'notified'",
+    )
+    .all(eventKey);
+  for (const { channel_id } of notified) {
+    try {
+      const channel = await client.channels.fetch(channel_id);
+      if (channel) {
+        await channel.send({
+          embeds: [
+            {
+              title: `✅ ${data.title}（取消）`,
+              description: "先ほどの情報は取り消されました。",
+              color: 0x00aa00,
+              timestamp: new Date(),
+            },
+          ],
+        });
+      }
+    } catch (err) {
+      console.error(`チャンネル ${channel_id} への取消通知に失敗:`, err.message);
+    }
+    db.prepare(
+      "UPDATE event_notifications SET status = 'cancelled', notified_at = ? WHERE channel_id = ? AND event_key = ?",
+    ).run(new Date().toISOString(), channel_id, eventKey);
+  }
+}
+
+async function handleJmaTrigger(req, res) {
   const data = req.body;
   if (!data || !data.type) {
     console.warn("[警告] 不正なデータ、または空のペイロードを受信しました。");
@@ -345,6 +401,18 @@ app.post("/api/jma-trigger", async (req, res) => {
   }
 
   res.status(200).json({ success: true });
+}
+
+app.post("/api/jma-trigger", async (req, res) => {
+  try {
+    await handleJmaTrigger(req, res);
+  } catch (err) {
+    // 例外でプロセスごと落ちると通知が全滅し再起動ループになるため、500で返して生き残る
+    console.error("[エラー] Webhook処理に失敗:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, error: "Internal error" });
+    }
+  }
 });
 
 client.on("interactionCreate", async (interaction) => {
