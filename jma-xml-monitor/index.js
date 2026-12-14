@@ -20,7 +20,8 @@ const FEED_URLS = [
   "https://www.data.jma.go.jp/developer/xml/feed/extra.xml", // 気象警報・注意報など
 ];
 
-const BOT_API_URL = "http://discord-bot:3000/api/jma-trigger";
+// コンテナ名ではなくcomposeのサービス名宛てにする（container_name変更で壊れないため）
+const BOT_API_URL = "http://omamori-bot:3000/api/jma-trigger";
 const parser = new XMLParser({ ignoreAttributes: false });
 const processedIds = new Set();
 const initialFeeds = new Set(FEED_URLS);
